@@ -289,3 +289,134 @@ function errorMessage(cause: unknown): string {
   if (cause instanceof Error) return cause.message;
   return String(cause);
 }
+
+// ---------------------------------------------------------------
+// objectsFor
+// ---------------------------------------------------------------
+
+interface ObjectWalkerEntry {
+  oid(): Promise<string | undefined>;
+}
+
+/** Subset of `isomorphic-git`'s API used for `objectsFor`. */
+export interface IsomorphicGitObjectsClient {
+  resolveRef(args: { fs: object; dir: string; ref: string }): Promise<string>;
+  expandOid(args: { fs: object; dir: string; oid: string; cache?: object }): Promise<string>;
+  readCommit(args: {
+    fs: object;
+    dir: string;
+    oid: string;
+    cache?: object;
+  }): Promise<{ commit: { tree: string; parent: string[] } }>;
+  walk(args: {
+    fs: object;
+    dir: string;
+    cache?: object;
+    trees: unknown[];
+    map(path: string, entries: (ObjectWalkerEntry | null)[]): Promise<unknown>;
+  }): Promise<unknown>;
+  TREE(args: { ref: string }): unknown;
+}
+
+export interface GitObjectsForOptions {
+  dir?: string;
+  /** The commit the other repository wants. A ref or an object id. */
+  ref: string;
+  /** A commit the other repository already has, with its files. */
+  since?: string;
+  /** How many commits to go back to find `since`. Defaults to 5,000. */
+  maxCommits?: number;
+}
+
+export interface ObjectsForResult {
+  /** The commit `ref` names. */
+  oid: string;
+  /** Ids of the objects to move, commits first. */
+  oids: string[];
+  /**
+   * True when the history is cut at `oid`: the other repository gets this
+   * commit without its parents and has to list it in its `shallow` file.
+   */
+  shallow: boolean;
+}
+
+export interface ObjectsForDeps extends GitObjectsForOptions {
+  git: IsomorphicGitObjectsClient;
+  fs: object;
+  cache?: object;
+}
+
+/**
+ * The objects another repository needs to hold the commit at `ref`: the
+ * commit, its directories and its files, but not its history. With
+ * `since`, a commit the other side already holds, the commits after it
+ * and only what differs between the two states.
+ */
+export async function objectsForWith(opts: ObjectsForDeps): Promise<ObjectsForResult> {
+  const { git, fs, cache } = opts;
+  const dir = opts.dir ?? "/";
+  const resolve = async (ref: string) => {
+    try {
+      return await git.resolveRef({ fs, dir, ref });
+    } catch (cause) {
+      if (isNotARepositoryCause(cause) && !/^[0-9a-f]{4,40}$/.test(ref)) {
+        throw new NotARepositoryError(dir, { cause });
+      }
+      return git.expandOid({ fs, dir, oid: ref, cache });
+    }
+  };
+  try {
+    const oid = await resolve(opts.ref);
+    // The commits from `oid` back to `since`, when it is an ancestor.
+    let commits = [oid];
+    let since: string | undefined;
+    if (opts.since !== undefined) {
+      const target = await resolve(opts.since).catch(() => undefined);
+      const limit = opts.maxCommits ?? 5000;
+      const seen = new Set<string>();
+      const queue = [oid];
+      let found = false;
+      while (queue.length > 0 && seen.size < limit) {
+        const next = queue.shift() as string;
+        if (next === target) {
+          found = true;
+          continue;
+        }
+        if (seen.has(next)) continue;
+        seen.add(next);
+        const { commit } = await git.readCommit({ fs, dir, oid: next, cache });
+        queue.push(...commit.parent);
+      }
+      // Another line of the history can pass by `since`, down to commits
+      // the other side lacks. Their parents may stay missing there: it has
+      // the files of `since`, which is all that the difference needs.
+      if (found) {
+        commits = [...seen];
+        since = target;
+      }
+    }
+
+    const closure = async (commit: string): Promise<Set<string>> => {
+      const oids = new Set<string>();
+      await git.walk({
+        fs,
+        dir,
+        cache,
+        trees: [git.TREE({ ref: commit })],
+        async map(_path, [entry]) {
+          const id = await entry?.oid();
+          if (id !== undefined) oids.add(id);
+          return undefined;
+        },
+      });
+      return oids;
+    };
+    const wanted = await closure(oid);
+    if (since !== undefined) for (const held of await closure(since)) wanted.delete(held);
+    return { oid, oids: [...commits, ...wanted], shallow: since === undefined };
+  } catch (cause) {
+    if (cause instanceof GitError) throw cause;
+    if (isNotARepositoryCause(cause)) throw new NotARepositoryError(dir, { cause });
+    throw new GitError("EOBJECTS", `listing objects failed: ${errorMessage(cause)}`, { cause });
+  }
+}

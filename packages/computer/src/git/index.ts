@@ -77,6 +77,10 @@ import {
   type GitHashObjectOptions,
   type GitUpdateRefOptions,
   hashObjectWith,
+  type GitObjectsForOptions,
+  type IsomorphicGitObjectsClient,
+  type ObjectsForResult,
+  objectsForWith,
   type IsomorphicGitPlumbingClient,
   updateRefWith,
 } from "./plumbing";
@@ -296,6 +300,12 @@ export interface GitClient {
   hashObject(options: GitHashObjectOptions): Promise<string>;
   /** Read raw bytes for an object by oid. */
   catFile(options: GitCatFileOptions): Promise<CatFileResult>;
+  /**
+   * The objects another repository needs to hold a commit without its
+   * history, or what changed since a commit it already holds. For moving
+   * object files between two workspaces.
+   */
+  objectsFor(options: GitObjectsForOptions): Promise<ObjectsForResult>;
   /** Write a ref directly. */
   updateRef(options: GitUpdateRefOptions): Promise<void>;
   /** Read a single config key. */
@@ -646,6 +656,14 @@ export function createGitClient({
           ...options,
           fs: await fs(),
           git: await loadGit<IsomorphicGitPlumbingClient>(),
+        });
+      },
+      async objectsFor(options) {
+        return objectsForWith({
+          ...options,
+          fs: await fs(),
+          git: await loadGit<IsomorphicGitObjectsClient>(),
+          cache,
         });
       },
       async catFile(options) {
