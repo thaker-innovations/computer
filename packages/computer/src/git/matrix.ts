@@ -188,7 +188,10 @@ export async function treeState(
   // The content is the staged content, but the stats moved on or are as
   // new as the index. Record them again, which also makes the index
   // newer, so that the next matrix does not read the file again.
-  if (drifted.length > 0) await git.add({ fs, dir, filepath: drifted, cache, force: true });
+  const size = Math.max(1, (fs as IsomorphicGitFSClient).stageBatch ?? 200);
+  for (let from = 0; from < drifted.length; from += size) {
+    await git.add({ fs, dir, filepath: drifted.slice(from, from + size), cache, force: true });
+  }
   rows.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { files: rows, submodules: submodules.size > 0 };
 }

@@ -44,6 +44,12 @@ export interface IsomorphicGitFSClient {
    * it, git compares the working tree a directory at a time.
    */
   listDirectory?(path: string): WorkingTreeEntry[] | undefined;
+  /**
+   * How many files a checkout stages in one step. isomorphic-git reads the
+   * files of one step at the same time, so this bounds the memory a
+   * checkout of many files needs. Defaults to 200.
+   */
+  stageBatch?: number;
 }
 
 /** A directory entry with what `lstat` reports for it. */

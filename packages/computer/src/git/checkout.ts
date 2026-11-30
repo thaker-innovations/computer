@@ -42,6 +42,7 @@ interface WriteClient {
   symlink(target: string, path: string): Promise<void>;
 }
 
+const DEFAULT_STAGE_BATCH = 200;
 const SYMLINK = 0o120000;
 const EXECUTABLE = 0o100755;
 
@@ -186,8 +187,13 @@ async function applyCheckout(
       });
     }
   }
+  // In groups: isomorphic-git reads every file of one add at the same time,
+  // and a checkout of a large tree would hold all of it in memory.
   const staged = [...plan.write.map((entry) => entry.path), ...plan.stage];
-  if (staged.length > 0) await git.add({ fs, dir, filepath: staged, cache, force: true });
+  const size = Math.max(1, (fs as IsomorphicGitFSClient).stageBatch ?? DEFAULT_STAGE_BATCH);
+  for (let from = 0; from < staged.length; from += size) {
+    await git.add({ fs, dir, filepath: staged.slice(from, from + size), cache, force: true });
+  }
 }
 
 function parentOf(path: string): string {
