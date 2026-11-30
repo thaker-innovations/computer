@@ -146,6 +146,16 @@ export class ScaleRepo extends DurableObject<Env> {
     }
   }
 
+  // The objects another repository needs for the commit at `ref`.
+  async objectsFor(
+    ref: string,
+    since?: string,
+  ): Promise<Cost & { oids: number; shallow: boolean }> {
+    this.#reset();
+    const found = await this.#ws.git.objectsFor({ dir: ROOT, ref, since });
+    return { ...this.#cost, oids: found.oids.length, shallow: found.shallow };
+  }
+
   async git(...argv: string[]): Promise<GitResult> {
     this.#reset();
     const result = await this.#ws.git.cli({

@@ -160,6 +160,29 @@ describe(`git with ${FILES} files in one directory`, () => {
     expect(read.chars).toBeGreaterThan(FILES * 8);
     expect(read.statements).toBeLessThan(50);
   });
+
+  // A copy of the repository needs the newest state, not every state
+  // there ever was. The count must not grow with the commits.
+  it("lists the objects of the newest commit only, for a copy", async () => {
+    const before = await repo.objectsFor("HEAD");
+    for (let save = 0; save < 5; save++) {
+      await repo.write("data/10.json", `{"id":10,"save":${save}}`);
+      await repo.ok("add", "data/10.json");
+      await repo.ok("commit", "-m", `save ${save}`);
+    }
+    const after = await repo.objectsFor("HEAD");
+    expect(after.shallow).toBe(true);
+    // Identical files share one object; a commit, two directories and a file change.
+    expect(Math.abs(after.oids - before.oids)).toBeLessThan(5);
+    expect(after.statements).toBeLessThan(200);
+
+    // For a copy that has an earlier commit: the commits since, and what
+    // changed between the two states.
+    const update = await repo.objectsFor("HEAD", (await repo.ok("rev-parse", "HEAD~3")).trim());
+    expect(update.shallow).toBe(false);
+    // Three commits, the directories of the newest one and one file.
+    expect(update.oids).toBe(6);
+  });
 });
 
 describe("git in a small repository", () => {
