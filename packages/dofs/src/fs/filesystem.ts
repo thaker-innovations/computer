@@ -31,6 +31,7 @@ import {
   grepWithPassthrough,
   lsWithPassthrough,
   mkdirInMount,
+  passthroughRootListedBy,
   readdirWithPassthrough,
   readFileWithPassthrough,
   readlinkWithPassthrough,
@@ -44,6 +45,7 @@ import {
 import { asReadOnly } from "./passthrough-registry";
 import type { ReaddirOptions, WorkspaceDirentResult } from "./readdir";
 import type { ReadFileOptions } from "./readFile";
+import { type ReadFilesOptions, readFiles, type WorkspaceFileContent } from "./readFiles";
 import { rename } from "./rename";
 import { type RmOptions, rm } from "./rm";
 import type { WorkspaceStatResult } from "./stat";
@@ -111,6 +113,41 @@ export class WorkspaceFilesystem {
 
   async readdir(path: string, options: ReaddirOptions = {}): Promise<WorkspaceDirentResult[]> {
     return await readdirWithPassthrough(this.db, path, options);
+  }
+
+  /**
+   * The regular files directly in a directory, in name order, with their
+   * text: a page per statement instead of three statements per file.
+   * Under a passthrough mount, each file is read from the mount.
+   */
+  async readFiles(path: string, options: ReadFilesOptions = {}): Promise<WorkspaceFileContent[]> {
+    try {
+      if (passthroughRootListedBy(this.db, path) === undefined) {
+        return await readFiles(this.db, path, options);
+      }
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOTSUP") throw error;
+    }
+    const limit = options.limit ?? 1000;
+    const maxFileBytes = options.maxFileBytes ?? 1024 * 1024;
+    const base = path.endsWith("/") ? path : `${path}/`;
+    const entries = (await this.readdir(path))
+      .filter((entry) => entry.isFile && entry.name > (options.after ?? ""))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .slice(0, limit);
+    const files: WorkspaceFileContent[] = [];
+    for (const entry of entries) {
+      files.push(
+        entry.size > maxFileBytes
+          ? { name: entry.name, size: entry.size }
+          : {
+              name: entry.name,
+              size: entry.size,
+              content: await this.readFile(`${base}${entry.name}`, "utf8"),
+            },
+      );
+    }
+    return files;
   }
 
   async find(

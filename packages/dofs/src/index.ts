@@ -34,6 +34,7 @@ export type {
 } from "./fs/passthrough-registry";
 export type { ReaddirOptions, WorkspaceDirentEntry, WorkspaceDirentResult } from "./fs/readdir";
 export type { ReadFileOptions } from "./fs/readFile";
+export type { ReadFilesOptions, WorkspaceFileContent } from "./fs/readFiles";
 export { readlink } from "./fs/readlink";
 export { rename } from "./fs/rename";
 export type { RmOptions } from "./fs/rm";
