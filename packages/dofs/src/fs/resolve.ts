@@ -155,7 +155,8 @@ type CteResolution =
 // and a missing dirent produces no row (ENOENT) — both surface as a
 // missing level-D row, matching the loop's null. Every node the walk
 // touches is returned so the caller can detect any symlink and fall
-// back.
+// back. CROSS JOIN keeps the written order. With a plain JOIN the planner
+// reads every entry of the directory before it knows the name.
 function resolveViaCte(db: Database, parts: string[]): CteResolution {
   const rows = db.all<CteRow>(
     `WITH RECURSIVE
@@ -169,9 +170,9 @@ function resolveViaCte(db: Database, parts: string[]): CteResolution {
          UNION ALL
          SELECT w.level + 1, n.inode, n.type, n.mode, n.mtime, n.size, n.link_target
            FROM walk w
-           JOIN segs s ON s.level = w.level
-           JOIN vfs_dirents d ON d.parent_inode = w.inode AND d.name = s.name
-           JOIN vfs_nodes n ON n.inode = d.child_inode
+           CROSS JOIN segs s ON s.level = w.level
+           CROSS JOIN vfs_dirents d ON d.parent_inode = w.inode AND d.name = s.name
+           CROSS JOIN vfs_nodes n ON n.inode = d.child_inode
           WHERE w.type = 'dir'
        )
      SELECT level, inode, type, mode, mtime, size, link_target
