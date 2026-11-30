@@ -23,6 +23,7 @@ export interface StatusMatrixArgs {
 interface WalkerEntry {
   type(): Promise<string>;
   oid(): Promise<string | undefined>;
+  mode(): Promise<number | undefined>;
   stat(): Promise<IndexStats | undefined>;
 }
 
@@ -65,9 +66,28 @@ export interface IsomorphicGitMatrixClient {
 
 interface TrackedFile {
   head?: string;
+  headMode?: number;
   stage?: string;
   stats?: IndexStats;
 }
+
+/**
+ * One file in the commit, the index or the working tree, with the
+ * object id of its content in each. Undefined where it is absent.
+ */
+export interface TreeFile {
+  path: string;
+  head?: string;
+  headMode?: number;
+  stage?: string;
+  stageMode?: number;
+  workdir?: string;
+  workdirMode?: number;
+  /** In the working tree only, and not ignored. Its content is not read. */
+  untracked?: true;
+}
+
+export type ListDirectory = (path: string) => WorkingTreeEntry[] | undefined;
 
 interface ReadClient {
   lstat(path: string): Promise<{ mtimeMs: number }>;
@@ -88,17 +108,22 @@ export function withListedMatrix<T extends IsomorphicGitMatrixClient>(git: T): T
       if (list === undefined) return git.statusMatrix(args);
       const autocrlf = await git.getConfig({ fs: args.fs, dir: args.dir, path: "core.autocrlf" });
       if (autocrlf === true || autocrlf === "true") return git.statusMatrix(args);
-      const rows = await listedMatrix(git, args, list);
-      return rows ?? git.statusMatrix(args);
+      const state = await treeState(git, args, list);
+      if (state === undefined) return git.statusMatrix(args);
+      return state.files.map(row);
     },
   };
 }
 
-async function listedMatrix(
+/**
+ * Every file under `filepaths`, sorted by path, or undefined when a
+ * directory cannot be listed with stats.
+ */
+export async function treeState(
   git: IsomorphicGitMatrixClient,
   args: StatusMatrixArgs,
-  list: (path: string) => WorkingTreeEntry[] | undefined,
-): Promise<StatusMatrixRow[] | undefined> {
+  list: ListDirectory,
+): Promise<{ files: TreeFile[]; submodules: boolean } | undefined> {
   const { fs, dir, cache, ref = "HEAD", filepaths = ["."] } = args;
   const wanted = (path: string) => filepaths.some((base) => worthWalking(path, base));
   const { promises } = fs as { promises: ReadClient };
@@ -112,7 +137,7 @@ async function listedMatrix(
   const { files, directories, submodules } = await trackedFiles(git, args, ref, wanted);
   const trustMode = (await git.getConfig({ fs, dir, path: "core.filemode" })) !== false;
 
-  const rows: StatusMatrixRow[] = [];
+  const rows: TreeFile[] = [];
   const drifted: string[] = [];
   const found = new Set<string>();
   const ignored = (filepath: string) => git.isIgnored({ fs, dir, filepath });
@@ -130,7 +155,7 @@ async function listedMatrix(
       }
       const tracked = files.get(path);
       if (tracked === undefined) {
-        if (!(await ignored(path))) rows.push([path, 0, 2, 0]);
+        if (!(await ignored(path))) rows.push({ path, untracked: true });
         continue;
       }
       found.add(path);
@@ -148,23 +173,24 @@ async function listedMatrix(
         workdir = (await git.hashBlob({ object })).oid;
         if (
           tracked.stats !== undefined &&
-          differs(entry, tracked.stats, trustMode) &&
           workdir === tracked.stage &&
           (!trustMode || modeOf(entry) === tracked.stats.mode)
         ) {
           drifted.push(path);
         }
       }
-      rows.push(row(path, tracked, workdir));
+      rows.push(file(path, tracked, workdir, modeOf(entry)));
     }
   }
   for (const [path, tracked] of files) {
-    if (!found.has(path)) rows.push(row(path, tracked, undefined));
+    if (!found.has(path)) rows.push(file(path, tracked, undefined, undefined));
   }
-  // The content is the staged content, only the stats moved on. Record
-  // the new stats, so that the next matrix does not read the file again.
+  // The content is the staged content, but the stats moved on or are as
+  // new as the index. Record them again, which also makes the index
+  // newer, so that the next matrix does not read the file again.
   if (drifted.length > 0) await git.add({ fs, dir, filepath: drifted, cache, force: true });
-  return rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  rows.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { files: rows, submodules: submodules.size > 0 };
 }
 
 // The files in the commit and in the index, and every directory that
@@ -194,7 +220,10 @@ async function trackedFiles(
       }
       if (headType === "tree" || stageType === "tree") directories.add(path);
       const tracked: TrackedFile = {};
-      if (headType === "blob") tracked.head = await head?.oid();
+      if (headType === "blob") {
+        tracked.head = await head?.oid();
+        tracked.headMode = await head?.mode();
+      }
       if (stageType === "blob") {
         tracked.stage = await stage?.oid();
         tracked.stats = await stage?.stat();
@@ -206,15 +235,33 @@ async function trackedFiles(
   return { files, directories, submodules };
 }
 
+function file(
+  path: string,
+  tracked: TrackedFile,
+  workdir: string | undefined,
+  workdirMode: number | undefined,
+): TreeFile {
+  return {
+    path,
+    head: tracked.head,
+    headMode: tracked.headMode,
+    stage: tracked.stage,
+    stageMode: tracked.stats?.mode,
+    workdir,
+    workdirMode,
+  };
+}
+
 // The columns number the distinct contents: 0 for none, 1 for the
 // commit's, then 2 and 3 in the order workdir, stage.
-function row(path: string, tracked: TrackedFile, workdir: string | undefined): StatusMatrixRow {
-  const contents = [undefined, tracked.head, workdir, tracked.stage];
+function row(entry: TreeFile): StatusMatrixRow {
+  if (entry.untracked) return [entry.path, 0, 2, 0];
+  const contents = [undefined, entry.head, entry.workdir, entry.stage];
   return [
-    path,
-    contents.indexOf(tracked.head),
-    contents.indexOf(workdir),
-    contents.indexOf(tracked.stage),
+    entry.path,
+    contents.indexOf(entry.head),
+    contents.indexOf(entry.workdir),
+    contents.indexOf(entry.stage),
   ];
 }
 

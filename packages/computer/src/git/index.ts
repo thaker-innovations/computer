@@ -24,6 +24,7 @@
 import type { SQLiteWorkspaceProvider } from "@cloudflare/dofs";
 
 import { type IsomorphicGitFSClient, workspaceIsomorphicGitClient } from "./adapter";
+import { type IsomorphicGitCheckoutClient, withListedCheckout } from "./checkout";
 import { type GitCliInput, type GitCliResult, runGitCli } from "./cli";
 import { cloneWith, type GitCloneOptions, type IsomorphicGitClient } from "./clone";
 import {
@@ -43,7 +44,7 @@ import {
 } from "./diff";
 import { withFetch } from "./http";
 import { type GitInitOptions, type IsomorphicGitInitClient, initWith } from "./init";
-import { type IsomorphicGitMatrixClient, withListedMatrix } from "./matrix";
+import { withListedMatrix } from "./matrix";
 import {
   type FetchResult,
   fetchWith,
@@ -394,7 +395,9 @@ export function createGitClient({
     let createPatchPromise: Promise<CreatePatchFn> | undefined;
     const loadGit = <T>(): Promise<T> => {
       if (!gitPromise) {
-        gitPromise = loadIsomorphicGit<IsomorphicGitMatrixClient>().then(withListedMatrix);
+        gitPromise = loadIsomorphicGit<IsomorphicGitCheckoutClient>().then((git) =>
+          withListedCheckout(withListedMatrix(git)),
+        );
       }
       return gitPromise as Promise<T>;
     };
