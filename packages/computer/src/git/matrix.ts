@@ -29,7 +29,9 @@ interface WalkerEntry {
 // What the index keeps about a file.
 interface IndexStats {
   ctimeSeconds: number;
+  ctimeNanoseconds: number;
   mtimeSeconds: number;
+  mtimeNanoseconds: number;
   ino: number;
   mode: number;
   uid: number;
@@ -68,6 +70,7 @@ interface TrackedFile {
 }
 
 interface ReadClient {
+  lstat(path: string): Promise<{ mtimeMs: number }>;
   readFile(path: string): Promise<Uint8Array>;
   readlink(path: string): Promise<string | Uint8Array>;
 }
@@ -98,9 +101,16 @@ async function listedMatrix(
 ): Promise<StatusMatrixRow[] | undefined> {
   const { fs, dir, cache, ref = "HEAD", filepaths = ["."] } = args;
   const wanted = (path: string) => filepaths.some((base) => worthWalking(path, base));
+  const { promises } = fs as { promises: ReadClient };
+  // A file written in the same clock tick as the index, or after it, can
+  // have changed behind stats that still match. Read before the index, so
+  // an index written meanwhile only means that more files are read.
+  const indexed = await promises.lstat(`${dir}/.git/index`).then(
+    (stats) => stats.mtimeMs,
+    () => 0,
+  );
   const { files, directories, submodules } = await trackedFiles(git, args, ref, wanted);
   const trustMode = (await git.getConfig({ fs, dir, path: "core.filemode" })) !== false;
-  const { promises } = fs as { promises: ReadClient };
 
   const rows: StatusMatrixRow[] = [];
   const drifted: string[] = [];
@@ -125,7 +135,11 @@ async function listedMatrix(
       }
       found.add(path);
       let workdir = tracked.stage;
-      if (tracked.stats === undefined || differs(entry, tracked.stats, trustMode)) {
+      if (
+        tracked.stats === undefined ||
+        entry.mtime >= indexed ||
+        differs(entry, tracked.stats, trustMode)
+      ) {
         const full = `${dir}/${path}`;
         const object =
           entry.type === "symlink"
@@ -134,6 +148,7 @@ async function listedMatrix(
         workdir = (await git.hashBlob({ object })).oid;
         if (
           tracked.stats !== undefined &&
+          differs(entry, tracked.stats, trustMode) &&
           workdir === tracked.stage &&
           (!trustMode || modeOf(entry) === tracked.stats.mode)
         ) {
@@ -206,11 +221,16 @@ function row(path: string, tracked: TrackedFile, workdir: string | undefined): S
 const UINT32 = 2 ** 32;
 
 function differs(entry: WorkingTreeEntry, stats: IndexStats, trustMode: boolean): boolean {
-  const seconds = Math.floor(entry.mtime / 1000) % UINT32;
+  // Whole seconds are too coarse: the index holds nanoseconds as well.
+  const whole = Math.floor(entry.mtime / 1000);
+  const seconds = whole % UINT32;
+  const nanoseconds = Math.floor((entry.mtime - whole * 1000) * 1_000_000);
   return (
     (trustMode && modeOf(entry) !== stats.mode) ||
     seconds !== stats.mtimeSeconds ||
     seconds !== stats.ctimeSeconds ||
+    nanoseconds !== stats.mtimeNanoseconds ||
+    nanoseconds !== stats.ctimeNanoseconds ||
     stats.uid !== 0 ||
     stats.gid !== 0 ||
     entry.inode % UINT32 !== stats.ino ||
