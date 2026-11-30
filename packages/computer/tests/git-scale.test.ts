@@ -199,4 +199,30 @@ describe("git in a small repository", () => {
       "M\tchanged.txt\n",
     );
   });
+
+  // Two writes of the same length in one second leave the same size and
+  // the same modification second. Git has to look at the content then.
+  it("sees a change of the same length in the same second", async () => {
+    for (const add of [
+      ["add", "-A"],
+      ["add", "-A", "--", "a.txt"],
+      ["commit", "-a", "-m", "b"],
+    ]) {
+      const repo = await emptyRepository("same-second");
+      await repo.writeTwiceInOneSecond(
+        "a.txt",
+        "open\n",
+        [
+          ["add", "a.txt"],
+          ["commit", "-m", "a"],
+        ],
+        "done\n",
+      );
+      expect(await repo.ok("status", "--porcelain=v1")).toBe(" M a.txt\n");
+      await repo.ok(...add);
+      if (add[0] === "add") await repo.ok("commit", "-m", "b");
+      expect(await repo.ok("diff", "--name-status", "HEAD~1", "HEAD")).toBe("M\ta.txt\n");
+      expect(await repo.ok("status", "--porcelain=v1")).toBe("");
+    }
+  });
 });
