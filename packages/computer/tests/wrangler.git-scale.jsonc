@@ -1,0 +1,11 @@
+{
+  // Test-only worker for the large repository git tests. Not deployed.
+  "name": "computer-git-scale",
+  "main": "./git-scale-worker.ts",
+  "compatibility_date": "2026-05-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "REPO", "class_name": "ScaleRepo" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ScaleRepo"] }]
+}
