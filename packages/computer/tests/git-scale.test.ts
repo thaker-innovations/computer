@@ -53,6 +53,13 @@ describe(`git with ${FILES} files in one directory`, () => {
     expect(commit.exitCode).toBe(0);
     expect(commit.statements).toBeLessThan(500);
   });
+
+  // A path lookup has to use the name. Going through every entry of the
+  // directory makes each first read of a path cost as much as a listing.
+  it("finds a path without reading the rest of its directory", async () => {
+    const cost = await repo.stat("data/17.json");
+    expect(cost.rowsRead).toBeLessThan(200);
+  });
 });
 
 describe("git in a small repository", () => {
