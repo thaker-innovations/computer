@@ -38,6 +38,39 @@ import type { SQLiteWorkspaceProvider } from "@cloudflare/dofs";
  */
 export interface IsomorphicGitFSClient {
   promises: object;
+  /**
+   * The entries of a directory with their stats, in one step, or
+   * undefined when this path cannot be listed that way. Optional: with
+   * it, git compares the working tree a directory at a time.
+   */
+  listDirectory?(path: string): WorkingTreeEntry[] | undefined;
+}
+
+/** A directory entry with what `lstat` reports for it. */
+export interface WorkingTreeEntry {
+  name: string;
+  type: "file" | "dir" | "symlink";
+  /** Permission bits. */
+  mode: number;
+  inode: number;
+  size: number;
+  /** Milliseconds since the epoch. */
+  mtime: number;
+}
+
+/** `listDirectory` over a workspace provider. */
+export function listDirectoryFrom(
+  provider: SQLiteWorkspaceProvider,
+): (path: string) => WorkingTreeEntry[] | undefined {
+  return (path) => {
+    try {
+      return provider.readdirEntriesSync(path);
+    } catch (cause) {
+      // A directory that holds a passthrough mount lists asynchronously.
+      if ((cause as { code?: string }).code === "ENOTSUP") return undefined;
+      throw cause;
+    }
+  };
 }
 
 /**
@@ -165,5 +198,5 @@ export async function workspaceIsomorphicGitClient(
   const vfs = create(new SQLiteVirtualProvider(provider), { moduleHooks: false });
   // Re-expose `.promises` as an enumerable own property so
   // isomorphic-git's FileSystem detection picks the promise branch.
-  return { promises: vfs.promises };
+  return { promises: vfs.promises, listDirectory: listDirectoryFrom(provider) };
 }

@@ -296,8 +296,8 @@ export class SQLiteWorkspaceProvider {
   }
 
   /**
-   * The directory's entries with the type, permission bits and inode an
-   * `lstat` of each reports, from one query. Not part of the
+   * The directory's entries with the stats an `lstat` of each reports,
+   * from one query. Not part of the
    * `@platformatic/vfs` provider surface.
    */
   readdirEntriesSync(path: string): WorkspaceDirentEntry[] {

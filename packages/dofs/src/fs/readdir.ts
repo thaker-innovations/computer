@@ -24,8 +24,8 @@ interface DirentRow {
 }
 
 /**
- * One directory entry with what an `lstat` of it reports for type,
- * permission bits and inode, read with the listing rather than per entry.
+ * One directory entry with what an `lstat` of it reports, read with the
+ * listing rather than per entry.
  */
 export interface WorkspaceDirentEntry {
   name: string;
@@ -34,6 +34,9 @@ export interface WorkspaceDirentEntry {
   mode: number;
   /** 0 for a file still in a pending-create buffer, as `lstat` reports it. */
   inode: number;
+  /** Bytes of a file, length of a symlink's target, 0 for a directory. */
+  size: number;
+  mtime: number;
 }
 
 interface EntryRow {
@@ -41,6 +44,9 @@ interface EntryRow {
   name: string;
   type: "file" | "dir" | "symlink";
   mode: number;
+  size: number;
+  mtime: number;
+  link_target: string | null;
 }
 
 export interface ReaddirOptions {
@@ -162,25 +168,25 @@ function readRows(
 }
 
 function toResult(db: Database, parentPath: string, row: DirentRow): WorkspaceDirentResult {
-  const isFile = row.type === "file";
-  const isSymbolicLink = row.type === "symlink";
-  const buffered = isFile ? getWriteBuffer(db, row.inode) : undefined;
-  const size = isFile
-    ? buffered?.dirty
-      ? buffered.size
-      : row.size
-    : isSymbolicLink
-      ? (row.link_target ?? "").length
-      : 0;
   return {
     name: row.name,
     parentPath,
-    size,
+    size: entrySize(db, row),
     mtime: row.mtime,
-    isFile,
+    isFile: row.type === "file",
     isDirectory: row.type === "dir",
-    isSymbolicLink,
+    isSymbolicLink: row.type === "symlink",
   };
+}
+
+function entrySize(
+  db: Database,
+  row: Pick<DirentRow, "inode" | "type" | "size" | "link_target">,
+): number {
+  if (row.type === "dir") return 0;
+  if (row.type === "symlink") return (row.link_target ?? "").length;
+  const buffered = getWriteBuffer(db, row.inode);
+  return buffered?.dirty ? buffered.size : row.size;
 }
 
 const filenameEncoder = new TextEncoder();
@@ -196,9 +202,8 @@ function compareByName(a: WorkspaceDirentResult, b: WorkspaceDirentResult): numb
 }
 
 /**
- * List a directory with each entry's type, permission bits and inode in one
- * query. `readdir` leaves the inode out and costs a write-buffer lookup per
- * file for its size; a caller that needs an `lstat` per entry for the type
+ * List a directory with each entry's stats in one query. `readdir` leaves
+ * the inode and the mode out; a caller that needs an `lstat` per entry
  * would otherwise resolve and stat every child.
  *
  * A pending-create buffer shadows a committed entry of the same name, as it
@@ -218,7 +223,10 @@ export function readdirEntries(db: Database, path: string): WorkspaceDirentEntry
     `SELECT n.inode AS inode,
             d.name AS name,
             n.type AS type,
-            n.mode AS mode
+            n.mode AS mode,
+            n.size AS size,
+            n.mtime AS mtime,
+            n.link_target AS link_target
        FROM vfs_dirents d
        JOIN vfs_nodes n ON n.inode = d.child_inode
       WHERE d.parent_inode = ?
@@ -232,12 +240,21 @@ export function readdirEntries(db: Database, path: string): WorkspaceDirentEntry
       type: row.type,
       mode: row.mode & 0o7777,
       inode: row.inode,
+      size: entrySize(db, row),
+      mtime: row.mtime,
     });
   }
   for (const entry of listPendingByParent(db, node.inode)) {
-    const name = entry.pending?.leafName;
-    if (name === undefined) continue;
-    entries.set(name, { name, type: "file", mode: entry.mode & 0o7777, inode: 0 });
+    const pending = entry.pending;
+    if (pending === undefined) continue;
+    entries.set(pending.leafName, {
+      name: pending.leafName,
+      type: "file",
+      mode: entry.mode & 0o7777,
+      inode: 0,
+      size: entry.size,
+      mtime: pending.mtime,
+    });
   }
   return [...entries.values()];
 }

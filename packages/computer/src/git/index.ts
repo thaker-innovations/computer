@@ -43,6 +43,7 @@ import {
 } from "./diff";
 import { withFetch } from "./http";
 import { type GitInitOptions, type IsomorphicGitInitClient, initWith } from "./init";
+import { type IsomorphicGitMatrixClient, withListedMatrix } from "./matrix";
 import {
   type FetchResult,
   fetchWith,
@@ -144,6 +145,7 @@ import {
   stashPushWith,
 } from "./worktree";
 
+export { type IsomorphicGitFSClient, listDirectoryFrom, type WorkingTreeEntry } from "./adapter";
 export type { GitCliInput, GitCliResult } from "./cli";
 export type { GitCloneOptions, MessageCallback, ProgressCallback } from "./clone";
 export type { CommitResult, GitCommitOptions } from "./commit";
@@ -391,7 +393,9 @@ export function createGitClient({
     let httpPromise: Promise<object> | undefined;
     let createPatchPromise: Promise<CreatePatchFn> | undefined;
     const loadGit = <T>(): Promise<T> => {
-      if (!gitPromise) gitPromise = loadIsomorphicGit();
+      if (!gitPromise) {
+        gitPromise = loadIsomorphicGit<IsomorphicGitMatrixClient>().then(withListedMatrix);
+      }
       return gitPromise as Promise<T>;
     };
     const loadHttp = (): Promise<object> => {

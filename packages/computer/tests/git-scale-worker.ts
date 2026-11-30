@@ -8,7 +8,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { SQLiteWorkspaceProvider } from "@cloudflare/dofs";
 
-import { createGitClient } from "../src/git";
+import { createGitClient, type IsomorphicGitFSClient, listDirectoryFrom } from "../src/git";
 import { Workspace } from "../src/workspace";
 
 export interface Env {
@@ -32,7 +32,7 @@ const ROOT = "/workspace";
 // The provider already has the promise methods isomorphic-git calls.
 // Binding them directly keeps @platformatic/vfs, and the node:sqlite
 // module it loads, out of the Worker.
-function directClient(provider: SQLiteWorkspaceProvider): { promises: object } {
+function directClient(provider: SQLiteWorkspaceProvider): IsomorphicGitFSClient {
   const target = provider as unknown as Record<string, (...args: unknown[]) => unknown>;
   const bind = (name: string) => {
     return async (...args: unknown[]) => target[name].apply(provider, args);
@@ -49,7 +49,10 @@ function directClient(provider: SQLiteWorkspaceProvider): { promises: object } {
     "readlink",
     "symlink",
   ];
-  return { promises: Object.fromEntries(names.map((name) => [name, bind(name)])) };
+  return {
+    promises: Object.fromEntries(names.map((name) => [name, bind(name)])),
+    listDirectory: listDirectoryFrom(provider),
+  };
 }
 
 export class ScaleRepo extends DurableObject<Env> {
