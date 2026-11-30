@@ -106,6 +106,17 @@ describe(`git with ${FILES} files in one directory`, () => {
     expect(add.statements).toBeLessThan(limit);
     await repo.ok("commit", "-m", "change");
   });
+
+  // Only what differs has to be read: one file, and the directories
+  // above it.
+  it("compares two commits at the cost of their difference", async () => {
+    await repo.write("data/5.json", '{"id":5,"changed":true}');
+    await repo.ok("add", "data/5.json");
+    await repo.ok("commit", "-m", "change");
+    const diff = await repo.git("diff", "--name-status", "HEAD~1", "HEAD");
+    expect(diff.stdout).toBe("M\tdata/5.json\n");
+    expect(diff.statements).toBeLessThan(500);
+  });
 });
 
 describe("git in a small repository", () => {
