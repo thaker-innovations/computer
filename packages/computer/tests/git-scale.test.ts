@@ -151,6 +151,15 @@ describe(`git with ${FILES} files in one directory`, () => {
     expect(await repo.revision("data/9.json")).toBe(before);
     expect(await repo.ok("status", "--porcelain=v1")).toBe("");
   });
+
+  // An index of every file needs their contents. One read per file costs
+  // three statements each; a directory can come in a few.
+  it("reads the contents of a directory in a few statements", async () => {
+    const read = await repo.contents("data");
+    expect(read.files).toBeGreaterThan(FILES - 10);
+    expect(read.chars).toBeGreaterThan(FILES * 8);
+    expect(read.statements).toBeLessThan(50);
+  });
 });
 
 describe("git in a small repository", () => {

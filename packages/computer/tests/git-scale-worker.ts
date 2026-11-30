@@ -131,6 +131,21 @@ export class ScaleRepo extends DurableObject<Env> {
     return this.#cost;
   }
 
+  // The text of every file in a directory, read a page at a time.
+  async contents(directory: string): Promise<Cost & { files: number; chars: number }> {
+    this.#reset();
+    let files = 0;
+    let chars = 0;
+    let after: string | undefined;
+    for (;;) {
+      const page = await this.#ws.fs.readFiles(`${ROOT}/${directory}`, { after, limit: 5000 });
+      for (const file of page) chars += file.content?.length ?? 0;
+      files += page.length;
+      if (page.length < 5000) return { ...this.#cost, files, chars };
+      after = page[page.length - 1].name;
+    }
+  }
+
   async git(...argv: string[]): Promise<GitResult> {
     this.#reset();
     const result = await this.#ws.git.cli({
