@@ -23,7 +23,14 @@ export interface IsomorphicGitAddClient {
     force?: boolean;
   }): Promise<void>;
   /** Used by `all` mode to enumerate changed paths. */
-  statusMatrix(args: { fs: object; dir: string; cache?: object }): Promise<StatusMatrixRow[]>;
+  statusMatrix(args: {
+    fs: object;
+    dir: string;
+    cache?: object;
+    filepaths?: string[];
+  }): Promise<StatusMatrixRow[]>;
+  /** Used by `all` mode with paths to tell which of them are tracked. */
+  listFiles(args: { fs: object; dir: string; cache?: object }): Promise<string[]>;
   /** Used by `all` mode to stage deletions. */
   remove(args: { fs: object; dir: string; filepath: string; cache?: object }): Promise<void>;
 }
@@ -53,8 +60,8 @@ export interface GitAddOptions {
   /**
    * Stage every change under the repository — new, modified, and
    * deleted tracked files — the way `git add -A` / `--all` does.
-   * When set, `paths` is ignored. Deletions are staged through
-   * `remove`, which `add` alone cannot express.
+   * With `paths`, only changes under those paths. Deletions are
+   * staged through `remove`, which `add` alone cannot express.
    */
   all?: boolean;
   /**
@@ -75,7 +82,10 @@ export interface AddWithDeps extends GitAddOptions {
 export async function addWith(opts: AddWithDeps): Promise<void> {
   const dir = opts.dir ?? "/";
   if (opts.all) {
-    return addAll(opts, dir);
+    const paths = opts.paths.map(normalizePath);
+    return paths.length === 0 || paths.includes("")
+      ? addAll(opts, dir)
+      : addNamed(opts, dir, paths);
   }
   if (opts.paths.length === 0) return;
   try {
@@ -105,10 +115,15 @@ export async function addWith(opts: AddWithDeps): Promise<void> {
  * express). The status-matrix tuple is `[path, head, workdir,
  * stage]`; `workdir === 0` means the file is gone from disk.
  */
-async function addAll(opts: AddWithDeps, dir: string): Promise<void> {
+async function addAll(opts: AddWithDeps, dir: string, filepaths?: string[]): Promise<void> {
   let matrix: StatusMatrixRow[];
   try {
-    matrix = await opts.git.statusMatrix({ fs: opts.fs, dir, cache: opts.cache });
+    matrix = await opts.git.statusMatrix({
+      fs: opts.fs,
+      dir,
+      cache: opts.cache,
+      ...(filepaths === undefined ? {} : { filepaths }),
+    });
   } catch (cause) {
     if (isNotARepositoryCause(cause)) throw new NotARepositoryError(dir, { cause });
     throw new GitError("EADDFAIL", `git add failed: ${errorMessage(cause)}`, { cause });
@@ -148,6 +163,71 @@ async function addAll(opts: AddWithDeps, dir: string): Promise<void> {
     if (isNotARepositoryCause(cause)) throw new NotARepositoryError(dir, { cause });
     throw new GitError("EADDFAIL", `git add failed: ${errorMessage(cause)}`, { cause });
   }
+}
+
+/**
+ * Stage the changes under the named paths. A file is added or
+ * removed without looking at the rest of the tree; only a directory
+ * needs the status matrix, limited to that directory.
+ */
+async function addNamed(opts: AddWithDeps, dir: string, paths: string[]): Promise<void> {
+  const { git, fs, cache } = opts;
+  try {
+    const tracked = await git.listFiles({ fs, dir, cache });
+    const trackedSet = new Set(tracked);
+    const files: string[] = [];
+    const directories: string[] = [];
+    const removed: string[] = [];
+    for (const path of paths) {
+      const type = await typeOf(fs, `${dir}/${path}`);
+      if (type === "directory") {
+        directories.push(path);
+        continue;
+      }
+      const below = tracked.filter((file) => file.startsWith(`${path}/`));
+      if (type === "file") {
+        files.push(path);
+      } else if (trackedSet.has(path)) {
+        removed.push(path);
+      } else if (below.length === 0) {
+        throw new PathspecNotFoundError(path);
+      }
+      // A directory that is gone, or that a file replaced.
+      removed.push(...below);
+    }
+    if (files.length > 0) {
+      await git.add({ fs, dir, filepath: files, cache, force: opts.force });
+    }
+    for (const filepath of removed) await git.remove({ fs, dir, filepath, cache });
+    if (directories.length > 0) await addAll(opts, dir, directories);
+  } catch (cause) {
+    if (cause instanceof GitError) throw cause;
+    if (isNotARepositoryCause(cause)) throw new NotARepositoryError(dir, { cause });
+    throw new GitError("EADDFAIL", `git add failed: ${errorMessage(cause)}`, { cause });
+  }
+}
+
+interface StatLike {
+  isDirectory(): boolean;
+}
+
+async function typeOf(fs: object, path: string): Promise<"file" | "directory" | "missing"> {
+  const { promises } = fs as { promises: { lstat(path: string): Promise<StatLike> } };
+  try {
+    return (await promises.lstat(path)).isDirectory() ? "directory" : "file";
+  } catch (cause) {
+    const code = (cause as { code?: string }).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    throw cause;
+  }
+}
+
+// "./a/b/" -> "a/b"; the working-tree directory itself -> "".
+function normalizePath(path: string): string {
+  return path
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+    .join("/");
 }
 
 export interface GitRmOptions {

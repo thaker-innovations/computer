@@ -621,7 +621,7 @@ async function runAdd(
     return { stdout: "", stderr: `git add: ${parsed.error}\n`, exitCode: 129 };
   }
   const all = parsed.flags.all === true;
-  // `-A` stages the whole tree and needs no pathspec; without it a
+  // `-A` without a pathspec stages the whole tree; without `-A` a
   // missing pathspec is the same no-op error real git prints.
   if (!all && parsed.positional.length === 0) {
     return { stdout: "", stderr: "git add: nothing specified, nothing added.\n", exitCode: 129 };
@@ -630,7 +630,7 @@ async function runAdd(
   try {
     await client.add({
       dir,
-      paths: all ? [] : parsed.positional,
+      paths: parsed.positional,
       all,
       force: parsed.flags.force === true,
     });
