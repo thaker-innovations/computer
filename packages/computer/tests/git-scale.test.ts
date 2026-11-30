@@ -60,6 +60,20 @@ describe(`git with ${FILES} files in one directory`, () => {
     const cost = await repo.stat("data/17.json");
     expect(cost.rowsRead).toBeLessThan(200);
   });
+
+  it("stages one named file with add -A at a fixed cost", async () => {
+    await repo.write("data/2.json", '{"id":2,"saved":true}');
+    const add = await repo.git("add", "-A", "--", "data/2.json");
+    expect(add.exitCode).toBe(0);
+    expect(add.statements).toBeLessThan(200);
+    await repo.ok("commit", "-m", "save");
+
+    await repo.rm("data/3.json");
+    const removed = await repo.git("add", "-A", "--", "data/3.json");
+    expect(removed.exitCode).toBe(0);
+    expect(removed.statements).toBeLessThan(200);
+    await repo.ok("commit", "-m", "remove");
+  });
 });
 
 describe("git in a small repository", () => {
@@ -73,5 +87,38 @@ describe("git in a small repository", () => {
     await repo.ok("checkout", "-f", "HEAD", "--", "a.txt");
     expect(await repo.read("a.txt")).toBe("one\n");
     expect(await repo.ok("status", "--porcelain=v1")).toBe("");
+  });
+
+  // Like git, -A with paths stages only those paths: changed, new and
+  // removed files.
+  it("stages only the named paths with add -A", async () => {
+    const repo = await emptyRepository("pathspec");
+    for (const name of ["changed", "removed", "other", "dir/one", "dir/two"]) {
+      await repo.write(`${name}.txt`, "before\n");
+    }
+    await repo.ok("add", "-A");
+    await repo.ok("commit", "-m", "files");
+
+    await repo.write("changed.txt", "after, and longer\n");
+    await repo.rm("removed.txt");
+    await repo.write("new.txt", "new\n");
+    await repo.write("other.txt", "not named, and longer\n");
+    await repo.write("untracked.txt", "not named\n");
+    await repo.ok("add", "-A", "--", "changed.txt", "removed.txt", "new.txt");
+    await repo.ok("commit", "-m", "named");
+    expect(await repo.ok("diff", "--name-status", "HEAD~1", "HEAD")).toBe(
+      "M\tchanged.txt\nA\tnew.txt\nD\tremoved.txt\n",
+    );
+    expect(await repo.ok("status", "--porcelain=v1")).toBe(" M other.txt\n?? untracked.txt\n");
+
+    await repo.rm("dir/one.txt");
+    await repo.write("dir/three.txt", "new\n");
+    await repo.ok("add", "-A", "--", "dir");
+    await repo.ok("commit", "-m", "directory");
+    expect(await repo.ok("diff", "--name-status", "HEAD~1", "HEAD")).toBe(
+      "D\tdir/one.txt\nA\tdir/three.txt\n",
+    );
+    const missing = await repo.git("add", "-A", "--", "no-such-file.txt");
+    expect(missing.exitCode).not.toBe(0);
   });
 });
