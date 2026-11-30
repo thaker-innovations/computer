@@ -36,10 +36,22 @@ export interface IsomorphicGitDiffClient {
     fs: object;
     dir: string;
     oid: string;
-    filepath: string;
+    filepath?: string;
     cache?: object;
   }): Promise<{ blob: Uint8Array; oid: string }>;
-  listFiles?(args: { fs: object; dir: string; ref?: string }): Promise<string[]>;
+  walk(args: {
+    fs: object;
+    dir: string;
+    cache?: object;
+    trees: unknown[];
+    map(path: string, entries: (TreeWalkerEntry | null)[]): Promise<unknown>;
+  }): Promise<unknown>;
+  TREE(args: { ref: string }): unknown;
+}
+
+interface TreeWalkerEntry {
+  type(): Promise<string>;
+  oid(): Promise<string | undefined>;
 }
 
 /** Signature compatible with the `diff` package's `createPatch`. */
@@ -144,7 +156,7 @@ export async function diffSummaryWith(opts: DiffWithDeps): Promise<DiffSummaryEn
 }
 
 // Shared traversal. Working-tree mode walks the status matrix;
-// ref-to-ref mode walks the union of both trees' files. Both
+// ref-to-ref mode walks both trees together. Both
 // yield `DiffEntry`s with each side's text resolved.
 async function collectDiffEntries(opts: DiffWithDeps): Promise<DiffEntry[]> {
   const dir = opts.dir ?? "/";
@@ -207,40 +219,53 @@ async function collectDiffEntries(opts: DiffWithDeps): Promise<DiffEntry[]> {
   return entries;
 }
 
-// Ref-to-ref collector. Walk the union of both commits' file
-// lists — git's own object database, no working-tree probes —
-// and resolve each path's blob in both commits.
+// Ref-to-ref collector. Walk both commits' trees together — git's own
+// object database, no working-tree probes — and leave out every
+// directory and file with the same object id on both sides. Only what
+// differs is read.
 async function collectRefToRef(
   opts: DiffWithDeps,
   dir: string,
   from: string,
   to: string,
 ): Promise<DiffEntry[]> {
+  const { git, fs, cache } = opts;
   let fromOid: string;
   let toOid: string;
   try {
-    fromOid = await opts.git.resolveRef({ fs: opts.fs, dir, ref: from });
-    toOid = await opts.git.resolveRef({ fs: opts.fs, dir, ref: to });
+    fromOid = await git.resolveRef({ fs, dir, ref: from });
+    toOid = await git.resolveRef({ fs, dir, ref: to });
   } catch {
     return [];
   }
-  const fromFiles = new Set(await listFilesAt(opts.git, opts.fs, dir, from));
-  const toFiles = new Set(await listFilesAt(opts.git, opts.fs, dir, to));
-  const union = new Set<string>([...fromFiles, ...toFiles]);
   const pathFilter = makePathFilter(opts.paths);
+  const changes: { path: string; a?: string; b?: string }[] = [];
+  await git.walk({
+    fs,
+    dir,
+    cache,
+    trees: [git.TREE({ ref: fromOid }), git.TREE({ ref: toOid })],
+    async map(path, [a, b]) {
+      const [aOid, bOid] = [await a?.oid(), await b?.oid()];
+      if (path !== "." && aOid === bOid) return null;
+      const change = {
+        path,
+        a: (await a?.type()) === "blob" ? aOid : undefined,
+        b: (await b?.type()) === "blob" ? bOid : undefined,
+      };
+      if ((change.a ?? change.b) !== undefined && pathFilter(path)) changes.push(change);
+      return undefined;
+    },
+  });
+  changes.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
 
   const entries: DiffEntry[] = [];
-  for (const filepath of [...union].sort()) {
-    if (!pathFilter(filepath)) continue;
-    const inFrom = fromFiles.has(filepath);
-    const inTo = toFiles.has(filepath);
-    const a = inFrom
-      ? await readBlobAsText(opts.git, opts.fs, dir, fromOid, filepath, opts.cache)
-      : "";
-    const b = inTo ? await readBlobAsText(opts.git, opts.fs, dir, toOid, filepath, opts.cache) : "";
-    if (inFrom === inTo && a === b) continue;
-    const status: DiffEntry["status"] = !inFrom ? "A" : !inTo ? "D" : "M";
-    entries.push({ path: filepath, status, oldText: a, newText: b });
+  for (const { path, a, b } of changes) {
+    const oldText = a === undefined ? "" : await readBlobAsText(git, fs, dir, a, undefined, cache);
+    const newText = b === undefined ? "" : await readBlobAsText(git, fs, dir, b, undefined, cache);
+    const status: DiffEntry["status"] = a === undefined ? "A" : b === undefined ? "D" : "M";
+    if (status === "M" && oldText === newText) continue;
+    entries.push({ path, status, oldText, newText });
   }
   return entries;
 }
@@ -266,16 +291,6 @@ function countChanges(patch: string): { insertions: number; deletions: number } 
     else if (line.startsWith("-")) deletions++;
   }
   return { insertions, deletions };
-}
-
-async function listFilesAt(
-  git: IsomorphicGitDiffClient,
-  fs: object,
-  dir: string,
-  ref: string,
-): Promise<string[]> {
-  if (typeof git.listFiles !== "function") return [];
-  return git.listFiles({ fs, dir, ref });
 }
 
 // The `filepaths` form isomorphic-git wants: normalized, deduplicated,
@@ -317,7 +332,8 @@ async function readBlobAsText(
   fs: object,
   dir: string,
   oid: string,
-  filepath: string,
+  // Without a path, `oid` is the blob itself.
+  filepath: string | undefined,
   cache: object | undefined,
 ): Promise<string> {
   try {
