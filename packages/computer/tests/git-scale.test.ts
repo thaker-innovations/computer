@@ -117,6 +117,40 @@ describe(`git with ${FILES} files in one directory`, () => {
     expect(diff.stdout).toBe("M\tdata/5.json\n");
     expect(diff.statements).toBeLessThan(500);
   });
+
+  it("goes back to a commit, and switches branches, by directory", async () => {
+    const limit = FILES / 10;
+    await repo.write("data/6.json", '{"id":6,"changed":true}');
+    await repo.rm("data/7.json");
+    await repo.write("data/8.json", '{"id":8,"changed":true}');
+    const before = await repo.revision("data/9.json");
+
+    const one = await repo.git("checkout", "-f", "HEAD", "--", "data/8.json");
+    expect(one.exitCode).toBe(0);
+    expect(one.statements).toBeLessThan(limit);
+    expect(await repo.read("data/8.json")).toBe('{"id":8}');
+
+    const reset = await repo.git("reset", "--hard");
+    expect(reset.exitCode).toBe(0);
+    expect(reset.statements).toBeLessThan(limit);
+    expect(await repo.read("data/6.json")).toBe('{"id":6}');
+    expect(await repo.read("data/7.json")).toBe('{"id":7}');
+
+    const branch = await repo.git("checkout", "-b", "topic");
+    expect(branch.exitCode).toBe(0);
+    expect(branch.statements).toBeLessThan(limit);
+    await repo.write("data/6.json", '{"id":6,"topic":true}');
+    await repo.ok("add", "data/6.json");
+    await repo.ok("commit", "-m", "topic");
+
+    const back = await repo.git("checkout", "main");
+    expect(back.exitCode).toBe(0);
+    expect(back.statements).toBeLessThan(limit);
+    expect(await repo.read("data/6.json")).toBe('{"id":6}');
+    // A file that did not change is not written again.
+    expect(await repo.revision("data/9.json")).toBe(before);
+    expect(await repo.ok("status", "--porcelain=v1")).toBe("");
+  });
 });
 
 describe("git in a small repository", () => {
@@ -235,5 +269,50 @@ describe("git in a small repository", () => {
       expect(await repo.ok("diff", "--name-status", "HEAD~1", "HEAD")).toBe("M\ta.txt\n");
       expect(await repo.ok("status", "--porcelain=v1")).toBe("");
     }
+  });
+
+  it("keeps local changes on a branch switch, and refuses to lose them", async () => {
+    const repo = await emptyRepository("switch");
+    for (const name of ["kept", "moved", "gone", "dir/inner"]) {
+      await repo.write(`${name}.txt`, "main\n");
+    }
+    await repo.ok("add", "-A");
+    await repo.ok("commit", "-m", "main");
+    await repo.ok("checkout", "-b", "topic");
+    await repo.write("moved.txt", "topic, and longer\n");
+    await repo.write("added/deep/new.txt", "topic\n");
+    await repo.rm("gone.txt");
+    await repo.rm("dir/inner.txt");
+    await repo.ok("add", "-A");
+    await repo.ok("commit", "-m", "topic");
+
+    await repo.ok("checkout", "main");
+    expect(await repo.read("moved.txt")).toBe("main\n");
+    expect(await repo.read("gone.txt")).toBe("main\n");
+    expect(await repo.read("dir/inner.txt")).toBe("main\n");
+    expect(await repo.exists("added/deep/new.txt")).toBe(false);
+
+    // A change to a file that is the same on both branches goes along.
+    await repo.write("kept.txt", "local, and longer\n");
+    await repo.write("untracked.txt", "local\n");
+    await repo.ok("checkout", "topic");
+    expect(await repo.read("kept.txt")).toBe("local, and longer\n");
+    expect(await repo.read("untracked.txt")).toBe("local\n");
+    expect(await repo.read("moved.txt")).toBe("topic, and longer\n");
+    expect(await repo.exists("gone.txt")).toBe(false);
+    expect(await repo.ok("status", "--porcelain=v1")).toBe(" M kept.txt\n?? untracked.txt\n");
+
+    // A change to a file that differs between the branches stops the switch.
+    await repo.write("moved.txt", "local, and longer still\n");
+    const refused = await repo.git("checkout", "main");
+    expect(refused.exitCode).not.toBe(0);
+    expect(await repo.read("moved.txt")).toBe("local, and longer still\n");
+    expect((await repo.ok("branch", "--show-current")).trim()).toBe("topic");
+
+    await repo.ok("reset", "--hard");
+    expect(await repo.read("moved.txt")).toBe("topic, and longer\n");
+    expect(await repo.read("kept.txt")).toBe("main\n");
+    expect(await repo.read("untracked.txt")).toBe("local\n");
+    expect(await repo.ok("status", "--porcelain=v1")).toBe("?? untracked.txt\n");
   });
 });
