@@ -74,6 +74,38 @@ describe(`git with ${FILES} files in one directory`, () => {
     expect(removed.statements).toBeLessThan(200);
     await repo.ok("commit", "-m", "remove");
   });
+
+  // A handful of statements per directory, none per file.
+  it("compares the whole tree at a cost that does not grow per file", async () => {
+    const limit = FILES / 10;
+    const clean = await repo.git("status", "--porcelain=v1");
+    expect(clean.stdout).toBe("");
+    expect(clean.statements).toBeLessThan(limit);
+
+    await repo.write("data/4.json", '{"id":4,"changed":true}');
+    await repo.write("data/new.json", "{}");
+    const dirty = await repo.git("status", "--porcelain=v1");
+    expect(dirty.stdout).toBe(" M data/4.json\n?? data/new.json\n");
+    expect(dirty.statements).toBeLessThan(limit);
+
+    const names = await repo.git("diff", "--name-status");
+    expect(names.stdout).toContain("M\tdata/4.json");
+    expect(names.statements).toBeLessThan(limit);
+
+    const path = await repo.git("diff", "--name-status", "--", "data/4.json");
+    expect(path.stdout).toBe("M\tdata/4.json\n");
+    expect(path.statements).toBeLessThan(limit);
+
+    const clean2 = await repo.git("clean", "-f");
+    expect(clean2.exitCode).toBe(0);
+    expect(clean2.statements).toBeLessThan(limit);
+    await repo.rm("data/new.json");
+
+    const add = await repo.git("add", "-A");
+    expect(add.exitCode).toBe(0);
+    expect(add.statements).toBeLessThan(limit);
+    await repo.ok("commit", "-m", "change");
+  });
 });
 
 describe("git in a small repository", () => {
@@ -120,5 +152,51 @@ describe("git in a small repository", () => {
     );
     const missing = await repo.git("add", "-A", "--", "no-such-file.txt");
     expect(missing.exitCode).not.toBe(0);
+  });
+
+  // The states status, diff, add and clean tell apart, in one tree.
+  it("tells every state of a file apart", async () => {
+    const repo = await emptyRepository("states");
+    for (const name of ["same", "changed", "staged", "removed", "unstaged", "both"]) {
+      await repo.write(`${name}.txt`, "before\n");
+    }
+    await repo.write("deep/er/same.txt", "before\n");
+    await repo.write("ignored/kept.txt", "before\n");
+    await repo.ok("add", "-A");
+    await repo.ok("add", "-f", "ignored/kept.txt");
+    await repo.ok("commit", "-m", "files");
+
+    await repo.write("changed.txt", "after, and longer\n");
+    await repo.write("staged.txt", "after, and longer\n");
+    await repo.ok("add", "staged.txt");
+    await repo.rm("removed.txt");
+    await repo.ok("rm", "--cached", "unstaged.txt");
+    await repo.write("both.txt", "staged, and longer\n");
+    await repo.ok("add", "both.txt");
+    await repo.write("both.txt", "and then longer still\n");
+    await repo.write("new.txt", "new\n");
+    await repo.write("added.txt", "new\n");
+    await repo.ok("add", "added.txt");
+    await repo.write("untracked/a/b.txt", "new\n");
+    await repo.write("ignored/new.txt", "new\n");
+    await repo.write("ignored/kept.txt", "after, and longer\n");
+    // The same content, written again.
+    await repo.write("same.txt", "before\n");
+
+    expect((await repo.ok("status", "--porcelain=v1")).split("\n")).toEqual([
+      "AM added.txt",
+      "M  both.txt",
+      " M changed.txt",
+      " M ignored/kept.txt",
+      "?? new.txt",
+      " D removed.txt",
+      "MM staged.txt",
+      "D  unstaged.txt",
+      "?? untracked/a/b.txt",
+      "",
+    ]);
+    expect(await repo.ok("diff", "--name-status", "HEAD", "--", "changed.txt")).toBe(
+      "M\tchanged.txt\n",
+    );
   });
 });
